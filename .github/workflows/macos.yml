@@ -346,4 +346,23 @@ jobs:
         run: |
           rm -rf out/ipsw out/feeds device/.cache/firmware out/*/tree/.cache/firmware out/*/payload/data-skip-setup-* out/*/*/*/tree/.cache/firmware out/*/*/*/payload/data-skip-setup-*
           rm -f "$RUNNER_TEMP/trustcache" "$RUNNER_TEMP/data.dbr" "$RUNNER_TEMP/data-grow.dbr"
-          - name: Compress the userdata root image
+
+      - name: Compress the userdata root image
+        if: success() && contains(inputs.steps, 'userdata')
+        run: |
+          img=$(find out -name userdata-root.img -print -quit)
+          [ -n "$img" ] || { echo "::error::userdata-root.img not found"; exit 1; }
+          ls -lh "$img"
+          zstd -T0 -3 --sparse -f "$img" -o "$img.zst"
+          ls -lh "$img.zst"
+
+      - name: Upload the userdata root image
+        if: success() && contains(inputs.steps, 'userdata')
+        uses: actions/upload-artifact@v4
+        with:
+          name: userdata-root-macos
+          path: |
+            out/**/userdata-root.img.zst
+            out/**/userdata-root.json
+          compression-level: 0
+          retention-days: 1
