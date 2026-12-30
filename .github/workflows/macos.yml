@@ -230,6 +230,31 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: bash -euo pipefail -c "$PRE_BUILD"
 
+      - name: Fetch the device firmware files
+        # The sheng kernel archives compile pinned proprietary blobs (keyboard MCU, touch, video, auth) from
+        # device/.cache/firmware; scripts/extract-files.py downloads them from the @fetch mirror and checks their SHA-256.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 device/scripts/extract-files.py --device device
+
+      - name: Prepare macOS root policies
+        # sheng macOS needs the signed root policy headers in the kernel and the matching vroot hash tables
+        # (tree/build/verified-root-<window>/hashes.bin) as userdata objects, all from one owner key.
+        # prepare-macos-install.py creates both before the kernel preflight binds them.
+        if: contains(inputs.steps, 'userdata')
+        env:
+          UNIXNU_ROOT: ${{ github.workspace }}
+          WORK: ${{ steps.check.outputs.work }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # Neither the kernel nor the userdata image uses the Data seed here; an empty placeholder keeps
+          # prepare-macos-install.py from creating (and needing root to create) a new seed image.
+          mkdir -p "$WORK/runtime"
+          created=0
+          if [ ! -f "$WORK/runtime/data.dbr" ]; then : > "$WORK/runtime/data.dbr"; created=1; fi
+          python3 device/scripts/prepare-macos-install.py
+          if [ "$created" = 1 ]; then rm -f "$WORK/runtime/data.dbr"; fi
+
       - name: Build kernel
         id: kernel
         env:
@@ -244,10 +269,23 @@ jobs:
       - name: Build userdata
         id: userdata
         if: contains(inputs.steps, 'userdata')
+        env:
+          WORK: ${{ steps.check.outputs.work }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           args=()
           if [ -n "$UNIXNU_CI_OS" ]; then args+=(--os "$UNIXNU_CI_OS"); fi
-          ./unixnu build userdata "${args[@]}"
+          # The native source root reads the per-window hash tables from the userdata image (window.vroot objects).
+          objects=()
+          for window in OS SystemOS App; do
+            table="$WORK/tree/build/verified-root-$window/hashes.bin"
+            if [ -f "$table" ]; then objects+=(--object "$window.vroot=$table"); fi
+          done
+          if [ "${#objects[@]}" -eq 0 ]; then
+            echo "::error::no verified-root hash tables under $WORK/tree/build; did the root policy step run?"
+            exit 1
+          fi
+          ./unixnu build userdata "${args[@]}" "${objects[@]}"
           df -h "$GITHUB_WORKSPACE"
 
       - name: Build payload
